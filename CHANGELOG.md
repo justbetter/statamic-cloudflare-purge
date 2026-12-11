@@ -1,6 +1,11 @@
 # Changelog 
 
-[Unreleased changes](https://github.com/justbetter/statamic-cloudflare-purge/compare/2.2.2...2.2.2)
+[Unreleased changes](https://github.com/justbetter/statamic-cloudflare-purge/compare/2.3.0...2.3.0)
+## [2.3.0](https://github.com/justbetter/statamic-cloudflare-purge/releases/tag/2.3.0) - 2026-12-11
+
+### Changed
+- Respect enabled config when storing invalidated urls (#11)
+
 ## [2.2.2](https://github.com/justbetter/statamic-cloudflare-purge/releases/tag/2.2.2) - 2026-11-16
 
 ### Fixed
