@@ -6,6 +6,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use JustBetter\StatamicCloudflarePurge\Facades\CloudflarePurge as CloudflarePurgeFacade;
 use JustBetter\StatamicCloudflarePurge\Integrations\Cloudflare;
+use Throwable;
 
 class PurgeCloudflareCachesJob implements ShouldQueue
 {
@@ -22,7 +23,17 @@ class PurgeCloudflareCachesJob implements ShouldQueue
         foreach (CloudflarePurgeFacade::getZones() as $zone) {
             $files = CloudflarePurgeFacade::popInvalidateUrls($zone);
 
-            $cloudflare->purge($zone, everything: $this->all, files: $files);
+            try {
+                $cloudflare->purge($zone, everything: $this->all, files: $files);
+            } catch (Throwable $exception) {
+                CloudflarePurgeFacade::appendZone($zone);
+
+                foreach ($files as $file) {
+                    CloudflarePurgeFacade::appendInvalidateUrl($file, $zone);
+                }
+
+                throw $exception;
+            }
         }
     }
 }
