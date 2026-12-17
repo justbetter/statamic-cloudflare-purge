@@ -3,12 +3,15 @@
 namespace JustBetter\StatamicCloudflarePurge;
 
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Statamic\Facades\Site as SiteFacade;
 use Statamic\Sites\Site;
 
 class CloudflarePurge
 {
+    protected static bool $locked = false;
+
     public static function isEnabled(): bool
     {
         return filter_var(config('cloudflare-purge.enabled'), FILTER_VALIDATE_BOOLEAN);
@@ -27,9 +30,11 @@ class CloudflarePurge
 
     public static function clearInvalidateUrls(?string $zone = null): void
     {
-        Storage::disk('local')->delete(static::getStoragePath($zone));
+        static::withLock(function () use ($zone): void {
+            Storage::disk('local')->delete(static::getStoragePath($zone));
 
-        static::removeZone($zone);
+            static::removeZone($zone);
+        });
     }
 
     /**
@@ -37,11 +42,13 @@ class CloudflarePurge
      */
     public static function popInvalidateUrls(?string $zone = null): array
     {
-        $files = static::getInvalidateUrls($zone);
+        return static::withLock(function () use ($zone): array {
+            $files = static::getInvalidateUrls($zone);
 
-        static::clearInvalidateUrls($zone);
+            static::clearInvalidateUrls($zone);
 
-        return $files;
+            return $files;
+        });
     }
 
     public static function appendInvalidateUrl(string $url, ?string $zone = null): void
@@ -52,13 +59,19 @@ class CloudflarePurge
 
         $zone ??= static::getZoneByUrl($url);
 
-        if (! $zone || in_array($url, static::getInvalidateUrls($zone), true)) {
+        if (! $zone) {
             return;
         }
 
-        Storage::disk('local')->append(static::getStoragePath($zone), $url);
+        static::withLock(function () use ($url, $zone): void {
+            if (in_array($url, static::getInvalidateUrls($zone), true)) {
+                return;
+            }
 
-        static::appendZone($zone);
+            Storage::disk('local')->append(static::getStoragePath($zone), $url);
+
+            static::appendZone($zone);
+        });
     }
 
     public static function getStoragePath(?string $zone = null): string
@@ -80,11 +93,17 @@ class CloudflarePurge
             $zone = static::getCurrentZone();
         }
 
-        if ($zone === null || in_array($zone, static::getZones(), true)) {
+        if ($zone === null) {
             return;
         }
 
-        Storage::disk('local')->append('/.cloudflare-invalidate-zones', $zone);
+        static::withLock(function () use ($zone): void {
+            if (in_array($zone, static::getZones(), true)) {
+                return;
+            }
+
+            Storage::disk('local')->append('/.cloudflare-invalidate-zones', $zone);
+        });
     }
 
     public static function removeZone(?string $zone = null): void
@@ -97,16 +116,18 @@ class CloudflarePurge
             return;
         }
 
-        $zones = static::getZones();
-        $id = array_search($zone, $zones, true);
+        static::withLock(function () use ($zone): void {
+            $zones = static::getZones();
+            $id = array_search($zone, $zones, true);
 
-        if ($id === false) {
-            return;
-        }
+            if ($id === false) {
+                return;
+            }
 
-        unset($zones[$id]);
+            unset($zones[$id]);
 
-        Storage::disk('local')->put('/.cloudflare-invalidate-zones', implode("\n", $zones));
+            Storage::disk('local')->put('/.cloudflare-invalidate-zones', implode("\n", $zones));
+        });
     }
 
     /**
@@ -118,6 +139,29 @@ class CloudflarePurge
 
         /** @var array<int, string> */
         return array_values(Arr::where($zones, fn (string $zone): bool => $zone !== ''));
+    }
+
+    /**
+     * @template TReturn
+     *
+     * @param  callable(): TReturn  $callback
+     * @return TReturn
+     */
+    protected static function withLock(callable $callback): mixed
+    {
+        if (static::$locked) {
+            return $callback();
+        }
+
+        return Cache::lock('cloudflare-purge', 10)->block(5, function () use ($callback): mixed {
+            static::$locked = true;
+
+            try {
+                return $callback();
+            } finally {
+                static::$locked = false;
+            }
+        });
     }
 
     public static function getZoneByUrl(string $url): ?string
